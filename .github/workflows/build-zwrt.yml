@@ -13,9 +13,9 @@ on:
         required: true
         default: "configs/g7615v2.config"
       zwrt_ref:
-        description: "fxfall/ZWRT 锚定提交（默认含 #496 及后续 FTTR 修复）"
+        description: "fxfall/ZWRT 锚定提交（默认含 #496 及后续 FTTR 修复；建议填 40 位完整 SHA，短 SHA 会自动展开）"
         required: false
-        default: "a73ee058fc"
+        default: "a73ee058fc781bc52e2872eb00ca7b637c405c75"
       with_istore:
         description: "集成 iStore（defconfig 后丢失将中止编译）"
         required: false
@@ -70,13 +70,27 @@ jobs:
       - name: Clone fxfall/ZWRT (next, pinned to #496+)
         id: zwrt
         env:
-          ZWRT_REF: ${{ inputs.zwrt_ref || 'a73ee058fc' }}
+          ZWRT_REF: ${{ inputs.zwrt_ref || 'a73ee058fc781bc52e2872eb00ca7b637c405c75' }}
         run: |
-          # 浅拉指定提交并 checkout 到该 SHA，保证可复现、不被上游新提交漂移影响
+          # 浅拉指定提交并 checkout 到该 SHA，保证可复现、不被上游新提交漂移影响。
+          # 注意：git fetch 只认 40 位完整 SHA，缩写会报 couldn't find remote ref，
+          # 所以这里先把短 SHA 通过 GitHub API 展开成完整 SHA 再拉。
+          REF="$ZWRT_REF"
+          if ! printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "输入 $REF 不是 40 位完整 SHA，尝试通过 GitHub API 展开..."
+            RESOLVED=$(curl -fsSL -H "User-Agent: zwrt-build" \
+              "https://api.github.com/repos/fxfall/ZWRT/commits/$REF" \
+              | grep -m1 '"sha":' | sed -E 's/.*"sha": *"([0-9a-f]{40})".*/\1/')
+            if ! printf '%s' "$RESOLVED" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::无法解析提交 $REF（API 返回: ${RESOLVED:-空}）"; exit 1
+            fi
+            REF="$RESOLVED"
+          fi
+          echo "pinned commit: $REF"
           git init zwrt
           git -C zwrt remote add origin https://github.com/fxfall/ZWRT.git
-          git -C zwrt fetch --depth 1 origin "$ZWRT_REF"
-          git -C zwrt checkout FETCH_HEAD
+          git -C zwrt fetch --depth 1 origin "$REF"
+          git -C zwrt checkout --detach FETCH_HEAD
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -99,7 +113,7 @@ jobs:
           path: |
             zwrt/.ccache
             zwrt/dl
-          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ inputs.zwrt_ref || 'a73ee058fc' }}
+          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ inputs.zwrt_ref || 'a73ee058fc781bc52e2872eb00ca7b637c405c75' }}
           restore-keys: |
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-

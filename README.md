@@ -24,7 +24,7 @@
 
 1. **Fork 本仓库** 到你的 GitHub 账号（或在你的账号下新建仓库上传这些文件）。
 2. 仓库 **Actions** → 左侧 `Build ZWRT Firmware` → 右侧 **Run workflow**。
-   - `zwrt_ref` 默认 `a73ee058fc`（含 #496）；想追更新提交可自行填一个更新的 SHA。
+   - `zwrt_ref` 默认 `a73ee058fc781bc52e2872eb00ca7b637c405c75`（含 #496）；想追更新提交可自行填一个更新的 **40 位完整 SHA**（填短 SHA 时工作流会自动调 GitHub API 展开）。
 3. 等待 45~90 分钟（首次），去 **Releases** 下载：
    - `zwrt-zte-zx279133-zte_g7615v2-squashfs-sysupgrade.bin`（正式固件，写闪存）
    - `zwrt-zte-zx279133-zte_g7615v2-initramfs.itb`（内存引导 / 首刷 / 救砖）
@@ -52,5 +52,6 @@
 ## 常见问题
 
 - 编译失败：进 Actions 看 `Build firmware` 末尾日志；上游 next 迭代快，换一个更新的 `zwrt_ref` 重跑通常可解。
-- `#496 not found` 报错：说明你填的 `zwrt_ref` 早于 `5ca28be9ca`，改回默认 `a73ee058fc` 或更新的提交。
+- `#496 not found` 报错：说明你填的 `zwrt_ref` 早于 `5ca28be9ca`，改回默认 `a73ee058fc781bc52e2872eb00ca7b637c405c75` 或更新的提交。
+- `couldn't find remote ref` 报错：`git fetch` 不接受缩写 SHA，请填 40 位完整 SHA（当前工作流已能自动展开短 SHA，若仍报错说明 API 解析失败）。
 - 联通 PON 注册：XGPON 走 OMCI 直接发 `G7615V2` 型号；EPON 局端若校验短型号才需 `pon.main.onu_model='6152'`。
