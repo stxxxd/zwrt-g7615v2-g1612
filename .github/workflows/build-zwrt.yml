@@ -1,0 +1,223 @@
+name: Build ZWRT Firmware
+
+# ZTE ZXHN G7615V2 固件自动编译（联通版 vid=77，光纤接 G1612 从光猫）
+# 基线：fxfall/ZWRT next，锚定到包含 PR #496（1.244G FTTR 接收机修复，commit 5ca28be9ca）
+# 之后的提交，确保产出固件能通过下行光口对接原厂 G1612 从光猫。
+# 不再叠加 zlr1 的 patches/v2-serdes（旧 #275 移植）——#496 已官方覆盖且更完整。
+
+on:
+  workflow_dispatch:
+    inputs:
+      config_file:
+        description: "配置文件路径"
+        required: true
+        default: "configs/g7615v2.config"
+      zwrt_ref:
+        description: "fxfall/ZWRT 锚定提交（默认含 #496 及后续 FTTR 修复）"
+        required: false
+        default: "a73ee058fc"
+      with_istore:
+        description: "集成 iStore（defconfig 后丢失将中止编译）"
+        required: false
+        default: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      # 按编译器内容哈希校验（避免 CI 每次重建 toolchain 时间戳变化导致 ccache 失效）
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      # 限制 ccache 容量上限，避免超出 GitHub 仓库免费 10 GB 缓存总额
+      CCACHE_MAXSIZE: 4G
+      # run 50117884205 实锤：hysteria 构建 go: downloading github.com/pkg/errors 拉取失败
+      # 直接 Error 1（CI 到 proxy.golang.org 抖动，114s 超时）。GOPROXY 多源逗号链：任一源
+      # 拉取失败自动切换下一源，golang-build.sh 及所有 go 构建继承此环境
+      GOPROXY: https://proxy.golang.org,https://goproxy.cn,direct
+
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          # Drop Microsoft third-party repo preinstalled on runner image — none of our
+          # build deps come from it, and its InRelease intermittently returns 403,
+          # which fails the whole apt-get update (see run 50035454847)
+          MS_LISTS=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null || true)
+          if [ -n "$MS_LISTS" ]; then sudo rm -f $MS_LISTS; echo "removed: $MS_LISTS"; fi
+          sudo apt-get update -y || { sleep 10; sudo apt-get update -y; }
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
+            uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT (next, pinned to #496+)
+        id: zwrt
+        env:
+          ZWRT_REF: ${{ inputs.zwrt_ref || 'a73ee058fc' }}
+        run: |
+          # 浅拉指定提交并 checkout 到该 SHA，保证可复现、不被上游新提交漂移影响
+          git init zwrt
+          git -C zwrt remote add origin https://github.com/fxfall/ZWRT.git
+          git -C zwrt fetch --depth 1 origin "$ZWRT_REF"
+          git -C zwrt checkout FETCH_HEAD
+          SHA=$(git -C zwrt rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=zwrt-${DATE}-${SHA}-r${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "== ZWRT pinned commit =="
+          git -C zwrt log -1 --oneline
+
+      # 校验：确认 #496 已包含在锚定提交中（否则中止，避免产出无法光纤接 G1612 的固件）
+      - name: Verify #496 FTTR receiver fix is present
+        working-directory: zwrt
+        run: |
+          grep -q "142ca637" package/zte/zte-fttrd/src/zx201_olt.c \
+            || { echo "::error::PR#496 URX register set (0x142ca637) not found in pinned tree"; exit 1; }
+          echo "#496 (1.244G FTTR receiver) confirmed present"
+
+      # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
+      - name: Restore ccache & dl cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/.ccache
+            zwrt/dl
+          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ inputs.zwrt_ref || 'a73ee058fc' }}
+          restore-keys: |
+            zwrt-ccache-${{ hashFiles('configs/**') }}-
+            zwrt-ccache-
+
+      - name: Purge Go module cache (poisoned-cache guard)
+        run: |
+          # run 50117884205 在 hysteria 模块下载中途网络失败，保存了半残的 dl/go-mod-cache；
+          # run 50232657697 恢复该缓存后，hysteria 编译报 sing@v0.3.2/common/* 等四个模块
+          # 的内部子包缺失/被构建约束排除 —— 经核实上游同版本模块完整，判定为模块缓存坏死。
+          # 每次恢复缓存后强制清空 go-mod-cache：模块重新下载（GOPROXY 三源可用，约 3~6 分钟），
+          # 换取构建确定性；dl/ 里的 buildroot 源码 tarball 有哈希校验，保持复用不受影响。
+          rm -rf zwrt/dl/go-mod-cache
+          echo "go-mod-cache purged; dl/ entries remain: $(ls zwrt/dl | wc -l)"
+
+      - name: Add iStore feed
+        working-directory: zwrt
+        run: |
+          # iStore 官方集成方式（linkease/istore，支持 arm64 + apk 包管理）
+          echo >> feeds.conf.default
+          echo 'src-git istore https://github.com/linkease/istore;main' >> feeds.conf.default
+          cat feeds.conf.default
+
+      - name: Update & install feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # iStore 官方推荐命令：强制从 istore feed 安装，防 install -a 漏装
+          ./scripts/feeds install -d y -p istore luci-app-store luci-lib-taskd luci-lib-xterm taskd
+          ls package/feeds/istore/ || { echo "::error::istore feed packages not registered"; exit 1; }
+
+      - name: Vendor iStore packages into main tree
+        working-directory: zwrt
+        run: |
+          # run 50090674962 结论：istore 包通过 package/feeds/ 符号链接注册后，
+          # CONFIG_PACKAGE_luci-app-store 在 defconfig 后被静默丢弃（无依赖缺失警告、
+          # 无 recursive loop 波及），怀疑 Kconfig 元数据扫描未覆盖该 feed 目录。
+          # 解法：直接拷入 package/ 主树（整合 iStore 最稳做法），移除 feed 链接防重复定义
+          mkdir -p package/istore-local
+          cp -a feeds/istore/luci/luci-app-store package/istore-local/
+          cp -a feeds/istore/luci/luci-lib-taskd package/istore-local/
+          cp -a feeds/istore/luci/luci-lib-xterm package/istore-local/
+          cp -a feeds/istore/luci/taskd package/istore-local/
+          rm -rf package/feeds/istore
+          ls -la package/istore-local/
+
+      - name: Apply .config
+        env:
+          CONFIG_FILE: ${{ inputs.config_file || 'configs/g7615v2.config' }}
+          WITH_ISTORE: ${{ inputs.with_istore || 'true' }}
+        run: |
+          cp "${CONFIG_FILE}" zwrt/.config
+          # 兜底确保 ccache 选项不被 defconfig 清除
+          printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
+          cd zwrt
+          # run 50106866596/50115530628 实锤链路：make defconfig 直接消费 tmp/ 缓存元数据，
+          # 必须清空 tmp 强制全量重扫，vendor 进主树的 iStore 包才会生成 Kconfig 配置节；
+          # luci-app-store 被锁死的真正原因是 tar 的 XZ 条件被 kconfig 提升为
+          # depends on !(PACKAGE_TAR_XZ) || PACKAGE_xz-utils，
+          # 已在 config 中加 CONFIG_PACKAGE_xz-utils=y 解决
+          rm -rf tmp
+          make defconfig || true
+          echo '===== iStore selection state ====='
+          grep -E 'CONFIG_PACKAGE_(luci-app-store|luci-lib-taskd|luci-lib-xterm|taskd|xz-utils)[= ]' .config || echo 'NO ISTORE OPTIONS IN .config'
+          # 逐项断言（run 50065358266 教训：多模式 grep 取或会掩盖单选项丢失）
+          missing=0
+          for opt in CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615v2 CONFIG_TARGET_ROOTFS_INITRAMFS CONFIG_CCACHE CONFIG_PACKAGE_hysteria CONFIG_PACKAGE_luci-app-passwall CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-app-upnp CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_luci-app-ddns CONFIG_PACKAGE_ddns-scripts-cloudflare CONFIG_PACKAGE_luci-app-diskman; do
+            if [ "$opt" = "CONFIG_PACKAGE_luci-app-store" ] && [ "${WITH_ISTORE}" != "true" ]; then continue; fi
+            if grep -q "^${opt}=y$" .config; then
+              echo "OK      ${opt}"
+            else
+              echo "::error::${opt} NOT active after defconfig"
+              missing=1
+            fi
+          done
+          exit ${missing}
+
+      - name: Download sources
+        working-directory: zwrt
+        run: |
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Build firmware
+        working-directory: zwrt
+        run: |
+          CCACHE_DIR="$PWD/.ccache" ccache -z || true
+          make -j$(nproc) || make -j1 V=s
+          echo "===== ccache 命中率统计 ====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: Collect artifacts
+        env:
+          WITH_ISTORE: ${{ inputs.with_istore || 'true' }}
+        run: |
+          mkdir -p release
+          find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} release/ \;
+          ls -lh release/
+          # manifest 终验：关键插件是否真的进了固件
+          MF=$(ls zwrt/bin/targets/zte/zx279133/*.manifest | head -1)
+          for p in luci-app-store luci-app-upnp luci-app-wol luci-app-ddns ddns-scripts-cloudflare luci-app-diskman; do
+            if grep -q "^${p} " "$MF"; then
+              echo "manifest check: ${p} IS in firmware"
+            else
+              echo "::warning::${p} NOT in firmware manifest"
+            fi
+          done
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.zwrt.outputs.tag }}
+          name: "ZWRT ${{ steps.zwrt.outputs.tag }}"
+          body: |
+            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
+            - Config: `${{ inputs.config_file || 'configs/g7615v2.config' }}`
+            - Target: ZTE ZXHN G7615V2 (联通 FTTR, vid=77, ZX279133 + MT7916 Wi-Fi 6)
+            - FTTR: 包含官方 PR #496（1.244G 下行接收机修复），可光纤对接原厂 G1612 从光猫
+            - Plugins: ZWRT 默认套件 + PassWall(含 Hysteria) + iStore + UPnP/网络唤醒/DDNS(Cloudflare)/DiskMan磁盘管理
+            - 产物: `*-initramfs.itb`(内存引导/首刷/救砖) + `*-squashfs-sysupgrade.bin`(正式固件)
+          files: release/*
