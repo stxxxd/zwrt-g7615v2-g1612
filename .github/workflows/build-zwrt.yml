@@ -20,6 +20,10 @@ on:
         description: "集成 iStore（defconfig 后丢失将中止编译）"
         required: false
         default: "true"
+      minimal_initramfs:
+        description: "额外编译一版 <20M 精简 initramfs（去掉 PassWall/iStore 大包，避免 G7615V2 512M 内存 OOM，用于 TTL 首刷/诊断）"
+        required: false
+        default: "true"
 
 permissions:
   contents: write
@@ -235,3 +239,141 @@ jobs:
             - Plugins: ZWRT 默认套件 + PassWall(含 Hysteria) + iStore + UPnP/网络唤醒/DDNS(Cloudflare)/DiskMan磁盘管理
             - 产物: `*-initramfs.itb`(内存引导/首刷/救砖) + `*-squashfs-sysupgrade.bin`(正式固件)
           files: release/*
+
+  # 精简 initramfs：仅用于 TTL 内存引导 / 首刷 / 诊断，避免大包导致 OOM。
+  # 与上面的 build 完全独立，可单独跑；默认开启，minimal_initramfs=false 时跳过。
+  build-minimal-initramfs:
+    if: ${{ inputs.minimal_initramfs || 'true' == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 4G
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          MS_LISTS=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null || true)
+          if [ -n "$MS_LISTS" ]; then sudo rm -f $MS_LISTS; echo "removed: $MS_LISTS"; fi
+          sudo apt-get update -y || { sleep 10; sudo apt-get update -y; }
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
+            uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT (next, pinned)
+        id: zwrt
+        env:
+          ZWRT_REF: ${{ inputs.zwrt_ref || 'f12059ad47530a5c5143e840709e780cfb5a37b4' }}
+        run: |
+          REF="$ZWRT_REF"
+          if ! printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "输入 $REF 不是 40 位完整 SHA，尝试通过 GitHub API 展开..."
+            RESOLVED=$(curl -fsSL -H "User-Agent: zwrt-build" \
+              "https://api.github.com/repos/fxfall/ZWRT/commits/$REF" \
+              | grep -m1 '"sha":' | sed -E 's/.*"sha": *"([0-9a-f]{40})".*/\1/')
+            if ! printf '%s' "$RESOLVED" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::无法解析提交 $REF（API 返回: ${RESOLVED:-空}）"; exit 1
+            fi
+            REF="$RESOLVED"
+          fi
+          echo "pinned commit: $REF"
+          git init zwrt
+          git -C zwrt remote add origin https://github.com/fxfall/ZWRT.git
+          git -C zwrt fetch --depth 1 origin "$REF"
+          git -C zwrt checkout --detach FETCH_HEAD
+          SHA=$(git -C zwrt rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=zwrt-${DATE}-${SHA}-minimal-r${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "== ZWRT pinned commit =="
+          git -C zwrt log -1 --oneline
+
+      - name: Update & install feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply minimal .config
+        run: |
+          cp configs/g7615v2-minimal.config zwrt/.config
+          printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
+          cd zwrt
+          rm -rf tmp
+          make defconfig || true
+          echo '===== 精简版关键选项状态 ====='
+          grep -E 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615v2|CONFIG_TARGET_ROOTFS_INITRAMFS|CONFIG_PACKAGE_(hysteria|luci-app-passwall|luci-app-store|luci-app-ddns|luci-app-diskman)[= ]' .config || true
+          # 断言：initramfs 开启、大包必须为 n（保证体积小不 OOM）
+          # zte-pon-tools 由机型 DEVICE_PACKAGES 自动装配，可能不以 =y 形式出现在 .config，
+          # 故仅提示、不作硬性断言。
+          missing=0
+          for opt in CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615v2 CONFIG_TARGET_ROOTFS_INITRAMFS CONFIG_CCACHE; do
+            if grep -q "^${opt}=y$" .config; then
+              echo "OK      ${opt}"
+            else
+              echo "::error::${opt} NOT active after defconfig"; missing=1
+            fi
+          done
+          for big in hysteria luci-app-passwall luci-app-store luci-app-ddns luci-app-diskman; do
+            if grep -q "^CONFIG_PACKAGE_${big}=y$" .config; then
+              echo "::error::精简版不应包含大包 ${big}"; missing=1
+            else
+              echo "OK      排除大包 ${big}"
+            fi
+          done
+          exit ${missing}
+
+      - name: Download sources
+        working-directory: zwrt
+        run: |
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Build minimal initramfs
+        working-directory: zwrt
+        run: |
+          CCACHE_DIR="$PWD/.ccache" ccache -z || true
+          make -j$(nproc) || make -j1 V=s
+          echo "===== ccache 命中率统计 ====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: Collect minimal initramfs artifact
+        run: |
+          mkdir -p release-minimal
+          find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -name '*initramfs*' -exec cp -v {} release-minimal/ \;
+          ls -lh release-minimal/
+          # 体积守卫：initramfs 超过 40M 说明误把大包编进来了，直接报错
+          ITB=$(find release-minimal -name '*.itb' | head -1)
+          SZ=$(stat -c%s "$ITB" 2>/dev/null || echo 99999999)
+          if [ "$SZ" -gt 41943040 ]; then
+            echo "::error::initramfs.itb 达 $((SZ/1024/1024))M > 40M，疑似包含大包，禁止发布"; exit 1
+          fi
+          echo "initramfs.itb 大小 $((SZ/1024/1024))M，安全"
+
+      - name: Publish minimal initramfs Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.zwrt.outputs.tag }}
+          name: "ZWRT ${{ steps.zwrt.outputs.tag }} (minimal initramfs)"
+          body: |
+            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
+            - Config: `configs/g7615v2-minimal.config`（精简版，仅 initramfs）
+            - Target: ZTE ZXHN G7615V2 (联通 FTTR, vid=77)
+            - 用途: 仅用于 TTL 内存引导 / 首刷 / 诊断，**不含** PassWall/iStore 等大包，
+              避免 G7615V2 512M 内存 OOM。正式固件请到全量版 Release 取 sysupgrade.bin。
+          files: release-minimal/*
