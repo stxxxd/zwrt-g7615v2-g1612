@@ -15,7 +15,7 @@ on:
       zwrt_ref:
         description: "fxfall/ZWRT 锚定提交（默认含 #496 及后续 FTTR 修复；建议填 40 位完整 SHA，短 SHA 会自动展开）"
         required: false
-        default: "a73ee058fc781bc52e2872eb00ca7b637c405c75"
+        default: "f12059ad47530a5c5143e840709e780cfb5a37b4"
       with_istore:
         description: "集成 iStore（defconfig 后丢失将中止编译）"
         required: false
@@ -70,7 +70,7 @@ jobs:
       - name: Clone fxfall/ZWRT (next, pinned to #496+)
         id: zwrt
         env:
-          ZWRT_REF: ${{ inputs.zwrt_ref || 'a73ee058fc781bc52e2872eb00ca7b637c405c75' }}
+          ZWRT_REF: ${{ inputs.zwrt_ref || 'f12059ad47530a5c5143e840709e780cfb5a37b4' }}
         run: |
           # 浅拉指定提交并 checkout 到该 SHA，保证可复现、不被上游新提交漂移影响。
           # 注意：git fetch 只认 40 位完整 SHA，缩写会报 couldn't find remote ref，
@@ -113,7 +113,7 @@ jobs:
           path: |
             zwrt/.ccache
             zwrt/dl
-          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ inputs.zwrt_ref || 'a73ee058fc781bc52e2872eb00ca7b637c405c75' }}
+          key: zwrt-ccache-${{ hashFiles('configs/**') }}-${{ inputs.zwrt_ref || 'f12059ad47530a5c5143e840709e780cfb5a37b4' }}
           restore-keys: |
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-
