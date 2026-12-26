@@ -52,8 +52,14 @@
 
 - **光纤 FTTR**：主猫下行光口（蓝口）经分光器 → G1612 的 PON 口，两端复位后自动配对。
   注意光强：直连约 -6 dBm 会过载，建议每跳加 13~15 dB 衰减（1:8 分光器或 10 dB 衰减器）。
-- **网线回传**：G1612 LAN 口 → 主猫 LAN，zte-meshd 零配置自动纳管（与 PON 层无关）。
-- G1612 本身**保持原厂从模式固件**，不需要（也没有）刷 ZWRT。
+- **网线回传 / 原厂从猫纳管**：G1612(-C) 保持原厂从模式固件（不刷 ZWRT），主猫侧由
+  **zmesh（ZMesh 主控中心）** 通过 `zte_oem` 模块的 **RoomPON（TCP 23003/23002）** 通道纳管。
+  本仓库已默认编入 `luci-app-zmesh` / `zmeshd` / `zmesh-ctl`（中兴平台自动带 RoomPON 模块，
+  PR #612 已修 G1612-C 注册格式，需追 `next ≥ 598273c8d3`）。刷机后需手动启用 RoomPON：
+  `uci set zmesh.roompon=roompon && uci set zmesh.roompon.enabled=1 && uci commit zmesh`，
+  然后 `/etc/init.d/zmeshd enable && /etc/init.d/zmeshd reload`，G1612-C 重新上电登记。
+- 注：旧栈 `zte-meshd` 已随 ZWRT 演进为 zmesh 新栈；G1612(-C) 原厂从猫走 RoomPON 注册，
+  不依赖 EasyMesh（prplmesh）的 WSC 握手（prplmesh 只负责标准 OpenWrt EasyMesh 设备）。
 
 ## 常见问题
 

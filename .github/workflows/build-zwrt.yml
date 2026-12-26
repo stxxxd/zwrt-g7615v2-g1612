@@ -187,7 +187,7 @@ jobs:
           grep -E 'CONFIG_PACKAGE_(luci-app-store|luci-lib-taskd|luci-lib-xterm|taskd|xz-utils)[= ]' .config || echo 'NO ISTORE OPTIONS IN .config'
           # 逐项断言（run 50065358266 教训：多模式 grep 取或会掩盖单选项丢失）
           missing=0
-          for opt in CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615v2 CONFIG_TARGET_ROOTFS_INITRAMFS CONFIG_CCACHE CONFIG_PACKAGE_hysteria CONFIG_PACKAGE_luci-app-passwall CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-app-upnp CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_luci-app-ddns CONFIG_PACKAGE_ddns-scripts-cloudflare CONFIG_PACKAGE_luci-app-diskman CONFIG_PACKAGE_zte-miniolt CONFIG_PACKAGE_zte-audit CONFIG_PACKAGE_luci-app-zte-audit; do
+          for opt in CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615v2 CONFIG_TARGET_ROOTFS_INITRAMFS CONFIG_CCACHE CONFIG_PACKAGE_hysteria CONFIG_PACKAGE_luci-app-passwall CONFIG_PACKAGE_luci-app-fwupdate CONFIG_PACKAGE_luci-app-store CONFIG_PACKAGE_luci-app-upnp CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_luci-app-ddns CONFIG_PACKAGE_ddns-scripts-cloudflare CONFIG_PACKAGE_luci-app-diskman CONFIG_PACKAGE_zte-miniolt CONFIG_PACKAGE_zte-audit CONFIG_PACKAGE_luci-app-zte-audit CONFIG_PACKAGE_luci-app-zmesh CONFIG_PACKAGE_zmeshd CONFIG_PACKAGE_zmesh-ctl; do
             if [ "$opt" = "CONFIG_PACKAGE_luci-app-store" ] && [ "${WITH_ISTORE}" != "true" ]; then continue; fi
             if grep -q "^${opt}=y$" .config; then
               echo "OK      ${opt}"
@@ -221,7 +221,7 @@ jobs:
           ls -lh release/
           # manifest 终验：关键插件是否真的进了固件
           MF=$(ls zwrt/bin/targets/zte/zx279133/*.manifest | head -1)
-          for p in luci-app-store luci-app-upnp luci-app-wol luci-app-ddns ddns-scripts-cloudflare luci-app-diskman zte-audit luci-app-zte-audit zte-miniolt zte-fttrd luci-app-zte-fttr; do
+          for p in luci-app-store luci-app-upnp luci-app-wol luci-app-ddns ddns-scripts-cloudflare luci-app-diskman zte-audit luci-app-zte-audit zte-miniolt zte-fttrd luci-app-zte-fttr luci-app-zmesh zmeshd zmesh-ctl; do
             if grep -q "^${p} " "$MF"; then
               echo "manifest check: ${p} IS in firmware"
             else
