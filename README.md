@@ -1,12 +1,10 @@
-# ZWRT 自建编译仓 — ZTE ZXHN G7615V2（联通版 · 光纤接 G1612）
+# ZWRT 自建编译仓 — ZTE ZXHN G7615V2 联通版
 
 基于 **fxfall/ZWRT 官方 `next`** 的 G7615V2 自定义构建，专为**联通 G7615V2（vid=77）**准备。
 
-目标：产出**能通过下行 FTTR 光口对接原厂 G1612 从光猫**的固件。
-
 ## 这个仓库做了什么
 
-- 直接用 fxfall/ZWRT 官方 `next`（已包含 FTTR 下行接收机修复 **PR #496**，1.244G 完整寄存器集），
+- 直接用 fxfall/ZWRT 官方 `next`，
   **不叠加任何第三方补丁**。
 - 提供一份定制 `.config`（`configs/g7615v2.config`），在官方默认套件基础上加上：
   PassWall（含 Hysteria）、iStore、UPnP、网络唤醒、DDNS（Cloudflare）、DiskMan 磁盘管理，
@@ -48,7 +46,7 @@
 3. `ubidetach -m 7; ubiformat /dev/mtd7 -y; sysupgrade -n /tmp/xxx.bin`。
 4. 重启抢 U-Boot：`setenv mtdparts/initrd_high/bootcmd` + `saveenv` + `reset`。
 
-> 刷前完整备份原厂 `mtd0~5,8`（含 `0x280000` env 块）是救砖命根，务必留档。
+> 刷前完整备份原厂 `mtd0-8`（含 `0x280000` env 块）是救砖命根，务必留档。
 
 ## G1612 从光猫使用说明
 
