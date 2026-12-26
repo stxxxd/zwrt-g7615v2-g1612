@@ -1,24 +1,17 @@
 # ZWRT 自建编译仓 — ZTE ZXHN G7615V2（联通版 · 光纤接 G1612）
 
-本仓库是 `zlr1/zwrt-g7615v2` 的衍生版，专为**联通 G7615V2（vid=77）**准备，
-目标：产出**能通过下行 FTTR 光口对接原厂 G1612 从光猫**的 ZWRT 固件。
+基于 **fxfall/ZWRT 官方 `next`** 的 G7615V2 自定义构建，专为**联通 G7615V2（vid=77）**准备。
 
-## 与 zlr1/zwrt-g7615v2 的差异（关键）
+目标：产出**能通过下行 FTTR 光口对接原厂 G1612 从光猫**的固件。
 
-| 项 | zlr1（r13） | 本仓库 |
-|---|---|---|
-| 上游基线 | fxfall/ZWRT next（12-19 前） | fxfall/ZWRT next，**默认自动追最新 HEAD**（PR #496 及后续 FTTR 修复早已合入） |
-| FTTR 下行修复 | 叠加 `patches/v2-serdes/`（旧 PR #275 移植，仅改 2 字） | **删除该补丁**，直接用官方已合入的 **PR #496**（完整寄存器集 1.244G 接收机修复） |
-| G1612 光纤对接 | ❌ 会卡 `OMCI timeout` | ✅ #496 让原厂 G1612 可 O5 + OMCI_SYNCED |
-| 插件 | PassWall/iStore/UPnP/DDNS/DiskMan | 同左（配置原样保留） |
+## 这个仓库做了什么
 
-### 为什么删掉 `patches/v2-serdes/`
-- zlr1 的补丁移植自已关闭未合并的 PR #275，只改 `trdis=0x2`、`delcfg=0x2fab5983` 两个字，
-  实测在 G1612 上仍会在 O5 后卡 `OMCI timeout`。
-- 官方 PR #496 用 notCoder001 从原厂驱动逆出的**完整寄存器集**
-  （`0x03004a`/`0x030224=0x3f173019`/`0x030290`/`0x030291`/`0x030225=0x142ca637`/`0x030251[18]`），
-  才是让 G1612 稳定上线的修复，已合入 `next`。
-- 保留旧补丁会与新基线的 DTS 属性冲突，导致 `git apply` 失败。
+- 直接用 fxfall/ZWRT 官方 `next`（已包含 FTTR 下行接收机修复 **PR #496**，1.244G 完整寄存器集），
+  **不叠加任何第三方补丁**。
+- 提供一份定制 `.config`（`configs/g7615v2.config`），在官方默认套件基础上加上：
+  PassWall（含 Hysteria）、iStore、UPnP、网络唤醒、DDNS（Cloudflare）、DiskMan 磁盘管理，
+  以及 zte-audit / zte-miniolt。
+- 提供两条独立的编译工作流，并默认**自动追上游 `next` 最新提交**（想锁定复现再手动填 SHA）。
 
 ## 两条编译工作流
 
